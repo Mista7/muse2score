@@ -2,11 +2,14 @@
   "manifest_version": 3,
   "name": "MuseScore SVG Collector",
   "version": "1.0",
-  "description": "Extracts S3 SVG page links as you scroll.",
-  "permissions": ["activeTab", "storage", "scripting"],
-  "host_permissions": ["https://*.musescore.com/*"],
+  "permissions": ["activeTab", "storage", "scripting", "identity", "downloads"],
+  "host_permissions": [
+    "https://*.musescore.com/*",
+    "https://*.s3w.musescore.com/*"
+  ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "content_scripts": [
     {
