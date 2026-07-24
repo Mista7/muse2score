@@ -1,10 +1,7 @@
-// dashboard/app/page.tsx
 "use client";
 
 import { useState, useEffect } from "react";
 import { createClient } from "@supabase/supabase-js";
-import { jsPDF } from "jspdf";
-import "svg2pdf.js";
 
 // Define TypeScript interfaces for your Supabase tables
 interface Page {
@@ -57,11 +54,14 @@ export default function Dashboard() {
     setDownloadingId(score.id);
 
     try {
+      const { jsPDF } = await import("jspdf");
+      await import("svg2pdf.js");
+
       // Sort pages by page_number ascending
       const sortedPages = [...score.pages].sort(
         (a, b) => a.page_number - b.page_number,
       );
-      let doc: jsPDF | null = null;
+      let doc: InstanceType<typeof jsPDF> | null = null;
 
       for (let i = 0; i < sortedPages.length; i++) {
         const page = sortedPages[i];
@@ -102,6 +102,7 @@ export default function Dashboard() {
         }
 
         if (doc) {
+          // @ts-expect-error - svg2pdf extends jsPDF prototype dynamically
           await doc.svg(svgElement, {
             x: 0,
             y: 0,
@@ -136,11 +137,7 @@ export default function Dashboard() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          padding: "16px",
-          border: "1px solid #e2e8f0",
-          borderRadius: "8px",
-          background: "#ffffff",
-          color: "#000000",
+          marginBottom: "24px",
         }}
       >
         <h2>My Saved Sheet Music</h2>
@@ -168,7 +165,7 @@ export default function Dashboard() {
               key={score.id}
               style={{
                 display: "flex",
-                justify: "space-between",
+                justifyContent: "space-between",
                 alignItems: "center",
                 padding: "16px",
                 border: "1px solid #e2e8f0",
