@@ -136,7 +136,11 @@ export default function Dashboard() {
           display: "flex",
           justifyContent: "space-between",
           alignItems: "center",
-          marginBottom: "24px",
+          padding: "16px",
+          border: "1px solid #e2e8f0",
+          borderRadius: "8px",
+          background: "#ffffff",
+          color: "#000000",
         }}
       >
         <h2>My Saved Sheet Music</h2>
