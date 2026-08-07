@@ -102,7 +102,6 @@ export default function Dashboard() {
         }
 
         if (doc) {
-          // @ts-expect-error - svg2pdf extends jsPDF prototype dynamically
           await doc.svg(svgElement, {
             x: 0,
             y: 0,
