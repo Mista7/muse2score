@@ -22,9 +22,16 @@ interface Score {
 
 type ExportMode = "full" | "instrument";
 
-const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || "";
-const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || "";
-const supabase = createClient(supabaseUrl, supabaseAnonKey);
+function getSupabaseClient() {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const supabaseAnonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return null;
+  }
+
+  return createClient(supabaseUrl, supabaseAnonKey);
+}
 
 export default function Dashboard() {
   const [scores, setScores] = useState<Score[]>([]);
@@ -37,6 +44,14 @@ export default function Dashboard() {
   }, []);
 
   async function fetchScores() {
+    const supabase = getSupabaseClient();
+
+    if (!supabase) {
+      setScores([]);
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     const { data, error } = await supabase
       .from("scores")
