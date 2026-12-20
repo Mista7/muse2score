@@ -55,9 +55,7 @@ export default function Dashboard() {
     setLoading(true);
     const { data, error } = await supabase
       .from("scores")
-      .select(
-        "*, split_by_instrument, pages(id, score_id, page_number, svg_content, instrument_name)",
-      )
+      .select("*, pages(*)")
       .order("created_at", { ascending: false });
 
     if (error) {
@@ -109,9 +107,26 @@ export default function Dashboard() {
     });
   }
 
-  async function detectStaffBands(svgContent: string) {
+  type Band = { top: number; bottom: number };
+  type PageRender = { canvas: HTMLCanvasElement; bands: Band[] };
+
+  async function renderPage(
+    page: Page,
+    cache: Map<string, Promise<PageRender>>,
+  ) {
+    let entry = cache.get(page.id);
+    if (!entry) {
+      entry = (async () => {
+        const canvas = await renderSvgToCanvas(page.svg_content);
+        return { canvas, bands: detectStaffBands(canvas) };
+      })();
+      cache.set(page.id, entry);
+    }
+    return entry;
+  }
+
+  function detectStaffBands(canvas: HTMLCanvasElement): Band[] {
     try {
-      const canvas = await renderSvgToCanvas(svgContent);
       const ctx = canvas.getContext("2d");
       if (!ctx) return [];
 
@@ -185,14 +200,22 @@ export default function Dashboard() {
     }
   }
 
-  async function buildInstrumentGroups(pages: Page[]) {
+  async function buildInstrumentGroups(
+    pages: Page[],
+    cache: Map<string, Promise<PageRender>>,
+  ) {
     const sortedPages = [...pages].sort(
       (a, b) => a.page_number - b.page_number,
     );
     const groupMap = new Map<number, Page[]>();
 
     for (const page of sortedPages) {
-      const bands = await detectStaffBands(page.svg_content);
+      let bands: Band[] = [];
+      try {
+        ({ bands } = await renderPage(page, cache));
+      } catch {
+        bands = [];
+      }
       if (bands.length === 0) {
         const existing = groupMap.get(0) || [];
         existing.push(page);
@@ -233,14 +256,19 @@ export default function Dashboard() {
       const sortedPages = [...score.pages].sort(
         (a, b) => a.page_number - b.page_number,
       );
-      const instrumentGroups = await buildInstrumentGroups(sortedPages);
-      const scoreRequestedSplit = score.split_by_instrument === true;
-      const shouldSplit =
-        mode === "instrument" &&
-        (scoreRequestedSplit || instrumentGroups.length > 1) &&
-        instrumentGroups.length > 1;
+      const renderCache = new Map<string, Promise<PageRender>>();
+      const instrumentGroups =
+        mode === "instrument"
+          ? await buildInstrumentGroups(sortedPages, renderCache)
+          : [];
 
-      if (shouldSplit) {
+      if (mode === "instrument" && instrumentGroups.length <= 1) {
+        alert(
+          "Could not detect separate instrument staves; exporting the full score instead.",
+        );
+      }
+
+      if (mode === "instrument" && instrumentGroups.length > 1) {
         const zip = new JSZip();
         const archiveFolder = zip.folder(
           `${String(score.title).trim() || "score"} - instruments`,
@@ -252,10 +280,10 @@ export default function Dashboard() {
             (a, b) => a.page_number - b.page_number,
           );
 
-          const pageImages: string[] = [];
+          const pageImages: { src: string; width: number; height: number }[] =
+            [];
           for (const page of bandPages) {
-            const canvas = await renderSvgToCanvas(page.svg_content);
-            const bands = await detectStaffBands(page.svg_content);
+            const { canvas, bands } = await renderPage(page, renderCache);
             const bandIndex = Math.min(i, Math.max(0, bands.length - 1));
             const targetBand = bands[bandIndex] || {
               top: 0,
@@ -267,10 +295,12 @@ export default function Dashboard() {
               canvas.height,
               targetBand.bottom + margin,
             );
+            const cropHeight = cropBottom - cropTop;
+            if (cropHeight <= 0) continue;
 
             const cropCanvas = document.createElement("canvas");
             cropCanvas.width = canvas.width;
-            cropCanvas.height = cropBottom - cropTop;
+            cropCanvas.height = cropHeight;
             const cropCtx = cropCanvas.getContext("2d");
 
             if (cropCtx) {
@@ -279,73 +309,48 @@ export default function Dashboard() {
                 0,
                 cropTop,
                 canvas.width,
-                cropBottom - cropTop,
+                cropHeight,
                 0,
                 0,
                 canvas.width,
-                cropBottom - cropTop,
+                cropHeight,
               );
-              pageImages.push(cropCanvas.toDataURL("image/png"));
+              pageImages.push({
+                src: cropCanvas.toDataURL("image/png"),
+                width: cropCanvas.width,
+                height: cropCanvas.height,
+              });
             }
           }
 
           if (pageImages.length === 0) continue;
 
-          const firstImage = new Image();
-          await new Promise<void>((resolve, reject) => {
-            firstImage.onload = () => resolve();
-            firstImage.onerror = () =>
-              reject(new Error("Failed to render cropped image"));
-            firstImage.src = pageImages[0];
-          });
-          const firstCanvas = document.createElement("canvas");
-          const firstCtx = firstCanvas.getContext("2d");
-          if (!firstCtx) continue;
-
-          firstCanvas.width = firstImage.width;
-          firstCanvas.height = firstImage.height;
-          firstCtx.drawImage(firstImage, 0, 0);
-
+          const first = pageImages[0];
           const doc = new jsPDF({
             unit: "px",
-            format: [firstCanvas.width, firstCanvas.height],
-            orientation:
-              firstCanvas.width > firstCanvas.height ? "landscape" : "portrait",
+            format: [first.width, first.height],
+            orientation: first.width > first.height ? "landscape" : "portrait",
           });
 
-          for (
-            let pageIndex = 0;
-            pageIndex < pageImages.length;
-            pageIndex += 1
-          ) {
-            const img = new Image();
-            const imgSrc = pageImages[pageIndex];
-            const imageData = await new Promise<HTMLImageElement>(
-              (resolve, reject) => {
-                img.onload = () => resolve(img);
-                img.onerror = () => reject(new Error("Invalid crop image"));
-                img.src = imgSrc;
-              },
-            );
-
+          pageImages.forEach((image, pageIndex) => {
             if (pageIndex > 0) {
               doc.addPage(
-                [imageData.width, imageData.height],
-                imageData.width > imageData.height ? "landscape" : "portrait",
+                [image.width, image.height],
+                image.width > image.height ? "landscape" : "portrait",
               );
             }
 
             doc.addImage(
-              imgSrc,
+              image.src,
               "PNG",
               0,
               0,
-              imageData.width,
-              imageData.height,
+              image.width,
+              image.height,
               undefined,
               "FAST",
             );
-          }
+          });
 
           const safeLabel = String(group.label)
             .replace(/[^a-zA-Z0-9-_ ]/g, "")
@@ -361,7 +366,7 @@ export default function Dashboard() {
         anchor.href = zipUrl;
         anchor.download = `${String(score.title).trim() || "score"} - instruments.zip`;
         anchor.click();
-        URL.revokeObjectURL(zipUrl);
+        setTimeout(() => URL.revokeObjectURL(zipUrl), 10_000);
         return;
       }
 

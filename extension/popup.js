@@ -90,11 +90,30 @@ if (googleBtn) {
                 apikey: SUPABASE_ANON_KEY,
               },
             });
+            if (!userRes.ok) {
+              if (statusMsg)
+                statusMsg.innerText = "Auth Error: could not load user profile";
+              return;
+            }
             const userData = await userRes.json();
+            const expiresIn = parseInt(
+              url.searchParams.get("expires_in") ||
+                hashParams.get("expires_in") ||
+                "3600",
+              10,
+            );
+            const expiresAt =
+              parseInt(
+                url.searchParams.get("expires_at") ||
+                  hashParams.get("expires_at") ||
+                  "0",
+                10,
+              ) || Math.floor(Date.now() / 1000) + expiresIn;
 
             const sessionData = {
               access_token: accessToken,
               refresh_token: refreshToken,
+              expires_at: expiresAt,
               user: userData,
             };
 
