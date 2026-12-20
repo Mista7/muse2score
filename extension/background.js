@@ -8,7 +8,115 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     uploadBatchToSupabase(request.payload).then((res) => sendResponse(res));
     return true;
   }
+  if (request.action === "GOOGLE_LOGIN") {
+    signInWithGoogle().then((res) => sendResponse(res));
+    return true;
+  }
 });
+
+function base64Url(bytes) {
+  return btoa(String.fromCharCode(...bytes))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+async function createPkcePair() {
+  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(verifier),
+  );
+  return { verifier, challenge: base64Url(new Uint8Array(digest)) };
+}
+
+async function fetchUser(accessToken) {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      apikey: SUPABASE_ANON_KEY,
+    },
+  });
+  if (!res.ok) throw new Error(`Could not load user profile (${res.status})`);
+  return res.json();
+}
+
+// Runs here rather than in the popup, which Chrome closes when the Google
+// window opens. Uses the PKCE flow: Supabase returns ?code=..., which is
+// exchanged for a session together with the verifier.
+async function signInWithGoogle() {
+  try {
+    const redirectUri = chrome.identity.getRedirectURL();
+    const { verifier, challenge } = await createPkcePair();
+    const authUrl =
+      `${SUPABASE_URL}/auth/v1/authorize?provider=google` +
+      `&redirect_to=${encodeURIComponent(redirectUri)}` +
+      `&code_challenge=${challenge}&code_challenge_method=s256`;
+
+    const callbackUrl = await chrome.identity.launchWebAuthFlow({
+      url: authUrl,
+      interactive: true,
+    });
+    if (!callbackUrl) return { success: false, error: "Login canceled" };
+
+    const url = new URL(callbackUrl);
+    const hash = new URLSearchParams(url.hash.substring(1));
+    const param = (k) => url.searchParams.get(k) || hash.get(k);
+
+    if (param("error")) {
+      return {
+        success: false,
+        error: param("error_description") || param("error"),
+      };
+    }
+
+    let session;
+    const code = param("code");
+    if (code) {
+      const res = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=pkce`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          apikey: SUPABASE_ANON_KEY,
+        },
+        body: JSON.stringify({ auth_code: code, code_verifier: verifier }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data.access_token) {
+        return {
+          success: false,
+          error: data.error_description || data.msg || "Token exchange failed",
+        };
+      }
+      session = data;
+    } else if (param("access_token")) {
+      session = {
+        access_token: param("access_token"),
+        refresh_token: param("refresh_token"),
+        expires_in: parseInt(param("expires_in") || "3600", 10),
+        expires_at: parseInt(param("expires_at") || "0", 10) || undefined,
+      };
+    } else {
+      return {
+        success: false,
+        error:
+          "No credentials returned. Check that this redirect URL is allowed in Supabase: " +
+          redirectUri,
+      };
+    }
+
+    if (!session.user) session.user = await fetchUser(session.access_token);
+    session.expires_at =
+      session.expires_at ||
+      Math.floor(Date.now() / 1000) + (session.expires_in || 3600);
+
+    await chrome.storage.local.set({ sb_session: session });
+    return { success: true };
+  } catch (err) {
+    console.error("[Auth Error]:", err);
+    return { success: false, error: err.message };
+  }
+}
 
 async function refreshSession(session) {
   if (!session.refresh_token) return null;

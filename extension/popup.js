@@ -1,5 +1,4 @@
 // extension/popup.js
-import { SUPABASE_URL, SUPABASE_ANON_KEY } from "./config.js";
 
 // Top-level variable declarations to guarantee global scope within this module
 let currentBatch = null;
@@ -44,117 +43,33 @@ async function updateUi() {
 }
 
 // Google OAuth Sign In
+// The sign-in flow runs in the background service worker: Chrome closes this
+// popup as soon as the Google window takes focus, which would kill a callback
+// registered here and the session would never be saved.
 const googleBtn = document.getElementById("google-login-btn");
 if (googleBtn) {
-  googleBtn.addEventListener("click", async () => {
+  googleBtn.addEventListener("click", () => {
     if (statusMsg) statusMsg.innerText = "Launching Google Auth...";
 
-    try {
-      const redirectUri = chrome.identity.getRedirectURL();
-      const authUrl = `${SUPABASE_URL}/auth/v1/authorize?provider=google&redirect_to=${encodeURIComponent(redirectUri)}`;
-
-      chrome.identity.launchWebAuthFlow(
-        {
-          url: authUrl,
-          interactive: true,
-        },
-        async (callbackUrl) => {
-          if (chrome.runtime.lastError) {
-            console.error("[Auth Error]:", chrome.runtime.lastError);
-            if (statusMsg)
-              statusMsg.innerText = `Error: ${chrome.runtime.lastError.message}`;
-            return;
-          }
-
-          if (!callbackUrl) {
-            if (statusMsg) statusMsg.innerText = "Login canceled.";
-            return;
-          }
-
-          if (statusMsg) statusMsg.innerText = "Authenticating session...";
-          const url = new URL(callbackUrl);
-
-          const hashParams = new URLSearchParams(url.hash.substring(1));
-          const code = url.searchParams.get("code") || hashParams.get("code");
-          const accessToken =
-            url.searchParams.get("access_token") ||
-            hashParams.get("access_token");
-          const refreshToken =
-            url.searchParams.get("refresh_token") ||
-            hashParams.get("refresh_token");
-
-          if (accessToken) {
-            const userRes = await fetch(`${SUPABASE_URL}/auth/v1/user`, {
-              headers: {
-                Authorization: `Bearer ${accessToken}`,
-                apikey: SUPABASE_ANON_KEY,
-              },
-            });
-            if (!userRes.ok) {
-              if (statusMsg)
-                statusMsg.innerText = "Auth Error: could not load user profile";
-              return;
-            }
-            const userData = await userRes.json();
-            const expiresIn = parseInt(
-              url.searchParams.get("expires_in") ||
-                hashParams.get("expires_in") ||
-                "3600",
-              10,
-            );
-            const expiresAt =
-              parseInt(
-                url.searchParams.get("expires_at") ||
-                  hashParams.get("expires_at") ||
-                  "0",
-                10,
-              ) || Math.floor(Date.now() / 1000) + expiresIn;
-
-            const sessionData = {
-              access_token: accessToken,
-              refresh_token: refreshToken,
-              expires_at: expiresAt,
-              user: userData,
-            };
-
-            await chrome.storage.local.set({ sb_session: sessionData });
-            if (statusMsg) statusMsg.innerText = "Login successful!";
-            updateUi();
-          } else if (code) {
-            const response = await fetch(
-              `${SUPABASE_URL}/auth/v1/token?grant_type=authorization_code`,
-              {
-                method: "POST",
-                headers: {
-                  "Content-Type": "application/json",
-                  apikey: SUPABASE_ANON_KEY,
-                },
-                body: JSON.stringify({ auth_code: code }),
-              },
-            );
-
-            const data = await response.json();
-
-            if (data.access_token) {
-              await chrome.storage.local.set({ sb_session: data });
-              if (statusMsg) statusMsg.innerText = "Login successful!";
-              updateUi();
-            } else {
-              if (statusMsg)
-                statusMsg.innerText = `Auth Error: ${data.error_description || "Token exchange failed"}`;
-            }
-          } else {
-            if (statusMsg)
-              statusMsg.innerText = "No auth credentials returned.";
-          }
-        },
-      );
-    } catch (err) {
-      console.error("[Click Exception]:", err);
-      if (statusMsg) statusMsg.innerText = `Exception: ${err.message}`;
-    }
+    chrome.runtime.sendMessage({ action: "GOOGLE_LOGIN" }, (response) => {
+      if (chrome.runtime.lastError) {
+        if (statusMsg)
+          statusMsg.innerText = `Error: ${chrome.runtime.lastError.message}`;
+        return;
+      }
+      if (statusMsg)
+        statusMsg.innerText = response?.success
+          ? "Login successful!"
+          : `Login failed: ${response?.error || "Unknown error"}`;
+      updateUi();
+    });
   });
 }
+
+// Refresh the UI if sign-in finishes while the popup is open.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.sb_session) updateUi();
+});
 
 // Manual Sync & Scaled PDF Download
 const syncBtn = document.getElementById("sync-btn");
