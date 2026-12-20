@@ -5,37 +5,70 @@ function extractPageIndex(url) {
   return match ? parseInt(match[1], 10) : null;
 }
 
+// Pages are fetched concurrently; serialize the storage read-modify-write so
+// one page's save does not overwrite another's.
+let storageQueue = Promise.resolve();
+
+function savePage(scoreTitle, pageIndex, svgText) {
+  storageQueue = storageQueue.then(
+    () =>
+      new Promise((resolve) => {
+        chrome.storage.local.get(["activeBatch"], (result) => {
+          const batch = result.activeBatch || { title: scoreTitle, pages: {} };
+
+          if (batch.title !== scoreTitle) {
+            batch.title = scoreTitle;
+            batch.pages = {};
+          }
+
+          batch.pages[pageIndex] = svgText;
+
+          chrome.storage.local.set({ activeBatch: batch }, () => {
+            console.log(
+              `[Content Script] Captured Page ${pageIndex} for score "${scoreTitle}"`,
+            );
+            resolve();
+          });
+        });
+      }),
+  );
+  return storageQueue;
+}
+
+function currentScoreTitle() {
+  return document.title
+    .replace(" | MuseScore.com", "")
+    .replace("Sheet music for", "")
+    .trim();
+}
+
+// Forget captured pages when the popup clears the batch, so they are re-captured.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.activeBatch && !changes.activeBatch.newValue) {
+    processedPages.clear();
+  }
+});
+
 async function captureSvgUrl(url) {
   const pageIndex = extractPageIndex(url);
-  if (pageIndex === null || processedPages.has(pageIndex)) return;
+  if (pageIndex === null) return;
 
-  processedPages.add(pageIndex);
+  // Key by title too: MuseScore navigates between scores without reloading.
+  const scoreTitle = currentScoreTitle();
+  const key = `${scoreTitle}::${pageIndex}`;
+  if (processedPages.has(key)) return;
+
+  processedPages.add(key);
 
   try {
     const response = await fetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const svgText = await response.text();
-    const scoreTitle = document.title
-      .replace(" | MuseScore.com", "")
-      .replace("Sheet music for", "")
-      .trim();
 
-    chrome.storage.local.get(["activeBatch"], (result) => {
-      const batch = result.activeBatch || { title: scoreTitle, pages: {} };
-
-      if (batch.title !== scoreTitle) {
-        batch.title = scoreTitle;
-        batch.pages = {};
-      }
-
-      batch.pages[pageIndex] = svgText;
-
-      chrome.storage.local.set({ activeBatch: batch }, () => {
-        console.log(
-          `[Content Script] Captured Page ${pageIndex} for score "${scoreTitle}"`,
-        );
-      });
-    });
+    await savePage(scoreTitle, pageIndex, svgText);
   } catch (err) {
+    // Allow a later scan to retry this page.
+    processedPages.delete(key);
     console.error(
       `[Content Script] Failed to fetch SVG page ${pageIndex}:`,
       err,
